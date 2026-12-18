@@ -38,7 +38,7 @@ per call.
 
 Options:
  -A, --age AGE                   how many days old a data object must be to be
-                                 replicated. A negative number means on time
+                                 replicated. A negative number means no time
                                  restriction. default: -1
  -C, --collection COLLECTION     only replicate the data objects in this
                                  collection
