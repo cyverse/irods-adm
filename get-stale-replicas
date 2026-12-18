@@ -1,55 +1,116 @@
 #!/usr/bin/env bash
 #
-# This program lists all of the replicas that are stale and were last modified
-# before a certain day. It writes the list to stdout.
-#
-# Usage:
-#  get-stale-replicas [CUTOFF-DATE]
-#
-# Parameters:
-#  CUTOFF-DATE  only replicas modified prior to this date will be listed. The
-#               default is no cutoff date
-#
-# Output:
-#  It outputs one replica record per line. A record has two space-separated
-#  columns. The first column is the resource hierarchy storing the replica, and
-#  the second is the path to the corresponding data object.
-#
 # © 2026, The Arizona Board of Regents on behalf of The University of Arizona.
 # For license information, see https://cyverse.org/license.
 
+show_help() {
+	cat <<EOF
+
+$EXEC_NAME version $VERSION
+
+Usage:
+ $EXEC_NAME [(-A|--age) AGE][(-R|--resc) RESC]
+ $EXEC_NAME (-h|--help)
+ $EXEC_NAME (-v|--version)
+
+This program lists all of the replicas that are stale. It writes the list to
+stdout.
+
+Options:
+ -A, --age AGE    how many days old a data object replica must be to be
+                  considered stale. A negative number means no time restriction.
+                  default: -1
+ -R, --resc RESC  only consider replicas on this resource, should be a name, not
+                  a hierarchy
+ -h, --help       show help and exit
+ -v, --version    show version and exit
+
+Output:
+ It outputs one replica record per line. A record has two space-separated
+ columns. The first column is the resource hierarchy storing the replica, and
+ the second is the path to the corresponding data object.
+EOF
+}
+
+readonly VERSION=1
+
 set -o errexit -o nounset -o pipefail
 
-readonly DEFAULT_CUTOFF_DATE=tomorrow
+EXEC_PATH="$(realpath --canonicalize-existing "$0")"
+readonly EXEC_PATH
+
+EXEC_DIR="$(dirname "$EXEC_PATH")"
+EXEC_NAME="$(basename "$EXEC_PATH")"
+readonly EXEC_DIR EXEC_NAME
+
 readonly MAX_STALE_SLICE=1000
 
-EXEC_DIR="$(dirname "$(realpath --canonicalize-existing "$0")")"
-readonly EXEC_DIR
-
 main() {
-	local cutoffDate="$DEFAULT_CUTOFF_DATE"
-	if (( $# >= 1 )); then
-		cutoffDate="$1"
+	local opts
+	if ! opts="$(format_opts "$@")"; then
+		show_help >&2
+		return 1
 	fi
 
-	local modTSCutoff
-	modTSCutoff="$(date --date="$(date --iso-8601 --date="$cutoffDate")" +0%s)"
+	eval set -- "$opts"
 
-	local allStales
-	readarray -t allStales < <(get_stales)
+	local age help resc version
+	while true; do
+		case "$1" in
+			-A|--age)
+				age="$2"
+				shift 2
+				;;
+			-h|--help)
+				help=help
+				shift 1
+				;;
+			-R|--resc)
+				resc="$2"
+				shift 2
+				;;
+			-v|--version)
+				version=version
+				shift 1
+				;;
+			--)
+				shift
+				break
+				;;
+		esac
+	done
 
-	if [[ -z "${allStales[*]-}" ]]; then
-		return
+	if [[ -n "${help-}" ]]; then
+		show_help
+	elif [[ -n "${version-}" ]]; then
+		printf '%s\n' "$VERSION"
+	else
+		get_stale_replicas "${age-}" "${resc-}"
+	fi
+}
+
+format_opts() {
+	getopt --name "$EXEC_NAME" --options=A:hR:v --longoptions=age:,help,resc:,version -- "$@"
+}
+
+get_stale_replicas() {
+	local age="$1"
+	local resc="$2"
+
+	local stales
+
+	readarray -t stales < <(get_stales "$(mk_resc_pat "$resc")")
+
+	if [[ -n "${stales[*]-}" ]] && [[ -n "$age" ]]; then
+		local modTSCutoff
+		modTSCutoff="$(date --date="$(date --iso-8601 --date="$age days ago")" +0%s)"
+
+		readarray -t stales < <(filter_old_stales "$modTSCutoff" "${stales[@]}")
 	fi
 
-	local oldStales
-	readarray -t oldStales < <(filter_old_stales "$modTSCutoff" "${allStales[@]}")
-
-	if [[ -z "${oldStales[*]-}" ]]; then
-		return
+	if [[ -n "${stales[*]-}" ]]; then
+		map_resources "${stales[@]}"
 	fi
-
-	map_resources "${oldStales[@]}"
 }
 
 filter_old_stales() {
@@ -82,7 +143,11 @@ EOF
 }
 
 get_stales() {
-	"$EXEC_DIR"/quest %s <<< "select DATA_ID where DATA_REPL_STATUS = '0'"
+	local rescHierPattern="$1"
+
+	"$EXEC_DIR"/quest %s <<EOF
+select DATA_ID where DATA_REPL_STATUS = '0' and DATA_RESC_HIER like '$rescHierPattern'
+EOF
 }
 
 map_resources() {
@@ -109,6 +174,38 @@ get_stale_resc_mapping() {
 	"$EXEC_DIR"/quest '%s %s/%s' <<EOF
 select DATA_RESC_HIER, COLL_NAME, DATA_NAME where DATA_REPL_STATUS = '0' and DATA_ID in ($idList)
 EOF
+}
+
+mk_resc_pat() {
+	local rescName="$1"
+
+	local hierPat=%
+	if [[ -n "$rescName" ]]; then
+		hierPat="$rescName"
+
+		local name="$rescName"
+		while [[ -n "$name" ]]; do
+			local parentId
+			parentId="$("$EXEC_DIR"/quest %s <<<"select RESC_PARENT where RESC_NAME = '$name'")"
+
+			if [[ -n "$parentId" ]]; then
+				name="$("$EXEC_DIR"/quest %s <<<"select RESC_NAME where RESC_ID = '$parentId'")"
+
+				hierPat="$name;$hierPat"
+			else
+				name=
+			fi
+		done
+
+		local rescKids
+		rescKids="$("$EXEC_DIR"/quest %s <<<"select RESC_CHILDREN where RESC_NAME = '$rescName'")"
+
+		if [[ -n "$rescKids" ]]; then
+			hierPat="$hierPat;%"
+		fi
+	fi
+
+	echo "$hierPat"
 }
 
 fmt_query_list() {

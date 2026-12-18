@@ -3,20 +3,88 @@
 # © 2026, The Arizona Board of Regents on behalf of The University of Arizona.
 # For license information, see https://cyverse.org/license.
 
+show_help() {
+	cat <<EOF
+
+$EXEC_NAME version $VERSION
+
+Usage:
+ $EXEC_NAME [(-A|--age) AGE][(-R|--resc) RESC]
+ $EXEC_NAME (-h|--help)
+ $EXEC_NAME (-v|--version)
+
+This program synchronizes all of the replicas that are stale.
+
+Options:
+ -A, --age AGE    how many days old a data object replica must be to be
+                  considered stale. A negative number means no time restriction.
+                  default: -1
+ -R, --resc RESC  only consider replicas on this resource, should be a name, not
+                  a hierarchy
+ -h, --help       show help and exit
+ -v, --version    show version and exit
+EOF
+}
+
+readonly VERSION=1
+
 set -o errexit -o nounset -o pipefail
 
-EXEC_DIR="$(dirname "$(realpath --canonicalize-existing "$0")")"
-readonly EXEC_DIR
+EXEC_PATH="$(realpath --canonicalize-existing "$0")"
+readonly EXEC_PATH
+
+EXEC_DIR="$(dirname "$EXEC_PATH")"
+EXEC_NAME="$(basename "$EXEC_PATH")"
+readonly EXEC_DIR EXEC_NAME
 
 main() {
-    local cutoffDate
-    if (( $# >= 1 )); then
-        cutoffDate="$1"
-    fi
+	local opts
+	if ! opts="$(format_opts "$@")"; then
+		show_help >&2
+		return 1
+	fi
 
-    "$EXEC_DIR"/get-stale-replicas "${cutoffDate-}" \
-        | cut --delimiter=' ' --fields=2- \
-        | xargs --no-run-if-empty --delimiter='\n' irepl -a -M -U -v
+	eval set -- "$opts"
+
+	local age help resc version
+	while true; do
+		case "$1" in
+			-A|--age)
+				age="$2"
+				shift 2
+				;;
+			-h|--help)
+				help=help
+				shift 1
+				;;
+			-R|--resc)
+				resc="$2"
+				shift 2
+				;;
+			-v|--version)
+				version=version
+				shift 1
+				;;
+			--)
+				shift
+				break
+				;;
+		esac
+	done
+
+	if [[ -n "${help-}" ]]; then
+		show_help
+	elif [[ -n "${version-}" ]]; then
+		printf '%s\n' "$VERSION"
+	else
+		"$EXEC_DIR"/get-stale-replicas --age="${age-}" --resc="${resc-}" \
+			| cut --delimiter=' ' --fields=2- \
+			| xargs --no-run-if-empty --delimiter='\n' irepl -a -M -U -v
+	fi
+}
+
+format_opts() {
+	getopt --name "$EXEC_NAME" --options=A:hR:v --longoptions=age:,help,resc:,version -- "$@"
 }
 
 main "$@"
